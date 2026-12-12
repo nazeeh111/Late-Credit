@@ -1,0 +1,24 @@
+# Private workspace and build products
+.agents/
+.stackplus-review/
+.venv/
+.cache/
+work/
+tmp/
+reviews/
+__pycache__/
+*.py[cod]
+*.env
+.env*
+.DS_Store
+*.partial
+*.tmp
+*.log
+*.aux
+*.out
+*.fls
+*.fdb_latexmk
+/output/
+/paper.py
+/frontier/report.py
+/frontier/tmp*/
