@@ -1,0 +1,9 @@
+# Late Credit experiment plan
+
+Question: does informative pair completion distort an ES update at zero lag, and does preserving late credit help on slow verifiable successes? A lag limit alone need not solve selection. Competing explanations include reduced sample size, stale weights, shorter outputs, small training budgets and scheduler overhead.
+
+First verify the two-unit example exactly and by simulation, then replay frozen complete traces under three delay laws before live training. No outcome-based stopping or seed selection. Local CPU only. No LLM scaling inference.
+
+Use 12 independent training seeds (0–11), block and shuffle method order within seed, 36 cohorts of 12 paired perturbations per run. Fixed held-out panel, measured at baseline and every six cohorts. Use two tasks jointly. Compare sync, first six, six uniformly preselected, first six plus randomized completion with probability 1/2, full delayed credit, a continuous bounded-lag worker pool, an all-pair one-version lag control and a full short-answer objective. Use the same sequence of training instances and perturbations where possible. Run actual searches, with no sleeps. All launches, cancellations, audit jobs and drains cost resources. Save each completed run atomically. Checkpoint granularity is one short run.
+
+Primary descriptive contrast: corrected versus first on final held-out exact success and success at a common wall horizon (minimum final training wall across runs, last checkpoint available). Also report mean success over time, aligned direction against the complete cohort at source and current weights, missing and zero directions, rare successful pair admission and rare held-out success retained at end. Report seed-level variability and paired intervals. These are exploratory comparisons. Do not count jobs as independent training replications. Distinguish work saved from credit recovered. Keep negative findings.

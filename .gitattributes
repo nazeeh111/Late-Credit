@@ -1,0 +1,9 @@
+*.py text eol=lf
+*.tex text eol=lf
+*.md text eol=lf
+*.cpp text eol=lf
+*.hpp text eol=lf
+*.csv -text whitespace=cr-at-eol
+*.gz binary
+*.pdf binary
+*.tar.gz binary
