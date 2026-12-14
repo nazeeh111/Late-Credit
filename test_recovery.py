@@ -1,4 +1,5 @@
 """Recovery at dispatch, cutoff and settlement using only archived or simulated receipts."""
+from fractions import Fraction
 from hashlib import sha256
 import json
 from math import fsum
@@ -106,6 +107,87 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(ValueError):
             restored.receive(1, 1, (3, 0), **self.fee)
         self.assertEqual(restored.close()['order'], [0, 1])
+
+    def test_exact_difference_and_scaled_product_survive_restore(self):
+        for plus, minus, direction, sigma in [
+            (9007199254740993, 9007199254740992., 1., .5),
+            (9007199254740992., 9007199254740993, 1., .5),
+            (1e-300, 0, 1e-100, 1e-200),
+            (1e308, -1e308, 1e-308, .5),
+        ]:
+            plan = {**self.plan, 'directions': [[direction]], 'sigma': sigma, 'probabilities': [1.]}
+            cohort = Cohort(**plan)
+            expected = float((Fraction(plus) - Fraction(minus)) * Fraction(direction)
+                             / (2 * Fraction(sigma)))
+            self.assertNotEqual(expected, 0.)
+            updates = cohort.receive(1, 0, (plus, minus), **self.fee)
+            self.assertEqual(updates[0]['g'], [expected])
+            restored, replayed = recover(cohort.checkpoint(), plan)
+            self.assertEqual(replayed, updates)
+            self.assertEqual(restored.unsettled, ())
+
+    def test_loss_of_nonzero_credit_is_atomic(self):
+        plan = {**self.plan, 'directions': [[1e-100], [1.]]}
+        cohort = Cohort(**plan)
+        before = cohort.checkpoint()
+        with self.assertRaises(ValueError):
+            cohort.receive(1, 0, (1e-300, 0.), **self.fee)
+        self.assertEqual(cohort.checkpoint(), before)
+        self.assertEqual(cohort.design, {})
+        cohort.receive(1, 0, (1., 0.), **self.fee)
+
+        # A representable pair can still disappear on division by N.
+        plan = {**self.plan, 'prefix': 2}
+        cohort = Cohort(**plan)
+        cohort.receive(1, 0, (0, 0), **self.fee)
+        before = cohort.checkpoint()
+        with self.assertRaises(ValueError):
+            cohort.receive(1, 1, (5e-324, 0.), **self.fee)
+        self.assertEqual(cohort.checkpoint(), before)
+        self.assertEqual(cohort.receive(1, 1, (1., 0.), **self.fee)[0]['g'], [.5])
+
+    def test_cancellation_of_individually_rounded_terms(self):
+        plan = {**self.plan, 'prefix': 2}
+        cohort = Cohort(**plan)
+        self.assertFalse(cohort.receive(1, 0, (2**53 + 1, 0), **self.fee))
+        updates = cohort.receive(1, 1, (0, 2**53), **self.fee)
+        self.assertEqual(updates[0]['g'], [.5])
+        self.assertEqual(recover(cohort.checkpoint(), plan)[1], updates)
+
+        plan.update(prefix=3, directions=[[1.]] * 3, probabilities=[1.] * 3)
+        for scores in ((2**53 + 1, -2**53, -1), (2**53 + 3, -2**53, -2)):
+            cohort = Cohort(**plan)
+            for i, score in enumerate(scores):
+                updates = cohort.receive(1, i, (score, 0), **self.fee)
+            self.assertEqual(updates[0]['g'], [sum(scores) / 3])
+            self.assertEqual(recover(cohort.checkpoint(), plan)[1], updates)
+
+    def test_only_json_numbers_on_receipts(self):
+        class Unreadable:
+            def __iter__(self):
+                raise AssertionError('inspected canceled reward')
+
+        for invalid in (False, True, Fraction(1, 2)):
+            cohort = Cohort(**self.plan)
+            initial = cohort.checkpoint()
+            for field in ('worker_seconds', 'accelerator_seconds', 'cpu_seconds'):
+                with self.assertRaises(ValueError):
+                    cohort.receive(1, 0, (1, 0), **{**self.fee, field: invalid})
+                self.assertEqual(cohort.checkpoint(), initial)
+            for scores in ((1, invalid), (invalid, 0)):
+                with self.assertRaises(ValueError):
+                    cohort.receive(1, 0, scores, **self.fee)
+                self.assertEqual(cohort.checkpoint(), initial)
+            updates = cohort.receive(1, 0, (1, 0), **self.fee)
+            self.assertEqual(cohort.cancel, (1,))
+            before = cohort.checkpoint()
+            with self.assertRaises(ValueError):
+                cohort.receive(1, 1, Unreadable(), worker_seconds=invalid, accelerator_seconds=0)
+            self.assertEqual(cohort.checkpoint(), before)
+            self.assertFalse(cohort.receive(1, 1, Unreadable(), **self.fee))
+            restored, replayed = recover(cohort.checkpoint(), self.plan)
+            self.assertEqual(replayed, updates)
+            self.assertEqual(restored.close()['worker_seconds'], 2.)
 
     def test_demo(self):
         self.assertEqual(example(1, split=True)['total'], 1)

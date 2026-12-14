@@ -48,6 +48,31 @@ Use one writer. Persist the new checkpoint and its receipt position before ackno
 
 **Restoration returns every credit already due.** The coordinator cannot tell which reached an optimizer. Use a unique cohort version within a run and apply each `(run, version, part)` once. Commit the optimizer change and the key together. If a repeated key has a different payload, stop and compare dispatch plans. This follows the [request identifier and atomic update pattern](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/). The in-memory dictionary in the example illustrates deduplication only.
 
+## What counts as a valid receipt?
+
+Use ordinary Python `int` or finite `float` values for both sign scores and
+all three charges. Charges must be nonnegative. Booleans and objects such
+as `Fraction` are outside this [JSON number contract](https://docs.python.org/3.12/library/json.html#json.JSONDecoder).
+A canceled pair still owes its charges. Its outcome is never read.
+
+The coordinator forms each weighted term using [exact rational values](https://docs.python.org/3.12/library/fractions.html)
+of the received numbers. For example, subtracting `9007199254740992.0`
+from `9007199254740993` retains the unit difference. Floats mean their
+stored binary values. A prior lossy conversion cannot be reversed.
+
+Ordinary updates still sum the rounded weighted terms with `math.fsum` and
+divide by the original population size. To handle [severe cancellation](https://nhigham.com/wp-content/uploads/2023/10/high93s.pdf),
+this implementation sums a coordinate exactly when its provisional mean
+has magnitude at most $2^{-26}$ times the largest weighted magnitude.
+That threshold triggers more accurate arithmetic. It never discards a small
+update. Exact arithmetic adds CPU work on this small-cohort recovery path.
+
+If a weighted term or final credit would overflow or round from a nonzero
+value to zero, the receipt fails with `ValueError`. An invalid receipt leaves
+the ticket, cutoff and emitted parts unchanged. Correct the input before
+retrying. An older checkpoint whose credit digest disagrees with replay
+must be reconciled against its original run before proceeding.
+
 ## Resolve an interrupted receipt
 
 - `unsettled` includes canceled IDs until their final costs arrive. `cancel` identifies the subset whose rewards are excluded. A racing excluded result is ignored. An incomplete selected result leaves the ticket open. Retry that ticket using the same task and random tape, with all attempt costs on the final receipt.

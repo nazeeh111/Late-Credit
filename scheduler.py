@@ -4,19 +4,34 @@ A single writer calls receive() in queue order. Dispatch ticket(i) to a worker
 and evaluate the two weights on the same task and random tape. A deadline fixes
 a *pair* prefix. Do not send an incomplete score into the optimizer.
 """
+from fractions import Fraction
 from hashlib import sha256
 import json
-from math import fsum, isfinite
+from math import fsum, isfinite, sqrt, ulp
 from random import Random
 
 from estimators import ht
 
 
+CANCELLATION_RATIO = sqrt(ulp(1.))
+
+
 def finite(value):
     try:
-        return isfinite(value)
-    except (TypeError, OverflowError):
+        return type(value) in (int, float) and isfinite(value)
+    except OverflowError:
         return False
+
+
+def checked_credit(exact):
+    """A true zero is legal. Losing a nonzero credit is a failed receipt."""
+    try:
+        value = float(exact)
+    except OverflowError as error:
+        raise ValueError('unrepresentable weighted contribution') from error
+    if value == 0 and exact:
+        raise ValueError('weighted contribution underflows to zero')
+    return value
 
 
 def encode(value):
@@ -49,8 +64,10 @@ class Cohort:
             raise ValueError('one positive probability per pair required')
         if split and any(p != 1 for p in self.probs):
             raise ValueError('split credit requires all results')
-        if not isinstance(seed,(int,str)):
-            raise ValueError('use a reproducible integer or text seed')
+        if type(version) not in (int, str) or type(seed) not in (int, str):
+            raise ValueError('use an integer or text version and seed')
+        if type(split) is not bool:
+            raise ValueError('split must be a Boolean')
         self._receipts = {}
         self._design = {}
         self._emitted = {}
@@ -120,13 +137,14 @@ class Cohort:
         return fresh, credits
 
     def _contribution(self, i, scores, probability):
+        # Fraction(float) preserves the received binary value. Form each
+        # weighted coordinate before rounding, even for mixed int/float scores.
         plus, minus = scores
-        try:
-            vector = [(plus-minus)*x/(2*self.sigma) for x in self.z[i]]
-            if not all(isfinite(x/probability) for x in vector):
-                raise ValueError('non-finite weighted contribution')
-        except (TypeError, OverflowError, ZeroDivisionError) as error:
-            raise ValueError('unrepresentable weighted contribution') from error
+        factor = (Fraction(plus) - Fraction(minus)) / (2 * Fraction(self.sigma))
+        vector = [factor * Fraction(x) for x in self.z[i]]
+        probability = Fraction(probability)
+        for coordinate in vector:
+            checked_credit(coordinate / probability)
         return vector, probability
 
     def receive(self, version, i, scores, *, worker_seconds, accelerator_seconds,
@@ -144,10 +162,10 @@ class Cohort:
             raise ValueError('duplicate receipt')
         cost = (worker_seconds, accelerator_seconds, cpu_seconds)
         if any(not finite(x) or x < 0 for x in cost):
-            raise ValueError('invalid resource charge')
+            raise ValueError('resource charges must be nonnegative finite JSON numbers')
         probability, selected = self._design.get(i, (1., True))
         if selected:
-            if isinstance(scores, (dict, set, frozenset)):
+            if isinstance(scores, (dict, set, frozenset, str, bytes, bytearray, memoryview)):
                 raise ValueError('use an ordered plus/minus pair')
             try:
                 plus, minus = scores
@@ -190,7 +208,16 @@ class Cohort:
             if not ids or name in self._emitted or not all(j in receipts for j in ids):
                 continue
             observations = [self._contribution(j, receipts[j][0], design[j][0]) for j in ids]
-            out.append(dict(version=self.version, part=name, ids=ids, g=ht(observations, self.n)))
+            gradient = ht(observations, self.n)
+            # Keep the original fsum path for well-conditioned updates.
+            # A mean tiny relative to the largest weighted term can lose
+            # half the available digits, including its sign. Sum exactly.
+            for axis, value in enumerate(gradient):
+                terms = [v[axis] / p for v, p in observations]
+                peak = max(abs(float(t)) for t in terms)
+                if abs(value) <= peak * CANCELLATION_RATIO:
+                    gradient[axis] = checked_credit(sum(terms) / self.n)
+            out.append(dict(version=self.version, part=name, ids=ids, g=gradient))
         return out
 
     def close(self):
