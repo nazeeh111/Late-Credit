@@ -1,4 +1,5 @@
 # Late Credit
+[Restart a cohort](RECOVERY.md) · [Run the two-pair example](resume.py) · [Check recovery on the frozen data](test_recovery.py)
 
 A paired evolution strategies trainer that accounts for expensive successes. At the same weights, an early contribution of −1 and a late contribution of +3 have mean +1. Acting on just the first pair steps in the opposite direction.
 
